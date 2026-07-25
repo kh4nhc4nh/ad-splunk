@@ -96,7 +96,7 @@ Splunk receives logs from the Windows 10 victim through the Splunk Universal For
 The main index used in this lab is:
 
 ```text
-endpoint
+victim
 ```
 
 Important note:
@@ -106,7 +106,7 @@ The index configured inside `inputs.conf` must exist on the Splunk Server. If th
 Example Splunk search:
 
 ```spl
-index=endpoint
+index=victim
 ```
 
 ### 4.4 Kali Linux Attacker
@@ -175,43 +175,43 @@ These events are useful for detection engineering and threat hunting.
 Search all endpoint logs:
 
 ```spl
-index=endpoint
+index=victim
 ```
 
 Search Sysmon logs:
 
 ```spl
-index=endpoint source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+index=victim source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
 ```
 
 Search process creation events:
 
 ```spl
-index=endpoint EventCode=1
+index=victim EventCode=1
 ```
 
 Search failed logon events:
 
 ```spl
-index=endpoint EventCode=4625
+index=victim EventCode=4625
 ```
 
 Search successful logon events:
 
 ```spl
-index=endpoint EventCode=4624
+index=victim EventCode=4624
 ```
 
 Search suspicious PowerShell activity:
 
 ```spl
-index=endpoint powershell OR PowerShell OR pwsh
+index=victim powershell OR PowerShell OR pwsh
 ```
 
 Search Sysmon network connections:
 
 ```spl
-index=endpoint EventCode=3
+index=victim EventCode=3
 ```
 
 ## 8. Lab Goal
