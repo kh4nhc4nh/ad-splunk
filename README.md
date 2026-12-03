@@ -1,282 +1,226 @@
-# Active Directory Detection Lab with Splunk, Sysmon, Windows Server, Windows 10 and Kali Linux
+# Active Directory Detection Lab with Splunk Enterprise, Splunk Universal Forwarder, and Sysmon
 
 ## 1. Overview
 
-This project documents my personal Active Directory security monitoring lab. The main goal of this lab is to build a small enterprise-like environment where Windows logs, Sysmon events, authentication activities, and attack simulation traces can be collected and analyzed using Splunk.
+This project documents my Active Directory security monitoring and threat-hunting lab. The main goal is to build a realistic enterprise-like environment where Windows endpoint telemetry—specifically **Sysmon** events—is collected by **Splunk Universal Forwarder**, forwarded to **Splunk Enterprise**, and analyzed against controlled **Atomic Red Team** attack simulations.
 
-The lab is designed for learning defensive security, log analysis, detection engineering, and SOC investigation workflow.
+The lab focuses on defensive security, log pipeline engineering, detection tuning, and SOC investigation workflows.
 
 ## 2. Lab Architecture
 
-The lab contains four virtual machines:
+The lab runs on **VMware Workstation** (`192.168.140.0/24` NAT network) and consists of three virtual machines:
 
-| Machine        | Role              | Purpose                                                                        |
-| -------------- | ----------------- | ------------------------------------------------------------------------------ |
-| Windows Server | Domain Controller | Active Directory, DNS, domain user and group management                        |
-| Windows 10     | Victim / Endpoint | Domain-joined endpoint, Sysmon installed, Splunk Universal Forwarder installed |
-| Ubuntu Server  | Splunk Server     | Receives logs from Windows endpoint and provides dashboard/search capability   |
-| Kali Linux     | Attacker Machine  | Used only inside the isolated lab network for controlled attack simulation     |
+| Machine | Role | Purpose |
+| :--- | :--- | :--- |
+| **Windows Server** | Domain Controller | Active Directory, DNS, domain user and group management |
+| **Windows 10** | Victim / Endpoint | Domain-joined endpoint running **Sysmon**, **Splunk Universal Forwarder**, and **Atomic Red Team** for test simulations |
+| **Ubuntu Server** | Splunk Enterprise Server | Receives logs on port `9997` and provides search, formatting, alerting, and dashboarding |
 
 ## 3. Network Design
 
-The lab uses an isolated Host-Only network with the following subnet:
+The lab uses the `192.168.140.0/24` subnet:
 
 ```text
-192.168.10.0/24
+Subnet: 192.168.140.0/24
+Splunk Enterprise Receiving Port: 9997
 ```
 
-Example IP planning:
+| Machine | IP Address | Description |
+| :--- | :--- | :--- |
+| **Splunk Enterprise Server** | `192.168.140.140` | Splunk Enterprise indexer & web UI (`:9997` for forwarder ingestion) |
+| **Windows Server (Domain Controller)** | `192.168.140.10` | Active Directory Domain Services & DNS |
+| **Windows 10 (Endpoint)** | `192.168.140.20` | Domain-joined endpoint forwarding Sysmon logs to Splunk |
 
-| Machine                            |    Example IP | Description                              |
-| ---------------------------------- | ------------: | ---------------------------------------- |
-| Windows Server / Domain Controller | 192.168.10.10 | AD DS, DNS                               |
-| Windows 10 Victim                  | 192.168.10.20 | Endpoint sending logs to Splunk          |
-| Ubuntu Splunk Server               | 192.168.10.30 | Splunk Enterprise server                 |
-| Kali Linux                         | 192.168.10.40 | Lab attacker machine                     |
-| Gateway / Host-only adapter        |  192.168.10.1 | VirtualBox / Oracle VM host-only network |
-
-The DNS server on the Windows 10 victim points to the Windows Server Domain Controller:
-
-```text
-DNS: 192.168.10.10
-```
-
-This is required so the Windows 10 machine can resolve the Active Directory domain correctly and join the domain.
+The DNS server on the Windows 10 endpoint points to the Windows Server Domain Controller (`192.168.140.10`) so it can resolve the Active Directory domain and authenticate properly.
 
 ## 4. Main Components
 
-### 4.1 Windows Server
+### 4.1 Windows Server (Domain Controller)
 
-The Windows Server machine is configured as a Domain Controller.
+The Windows Server machine acts as the Domain Controller for the lab:
 
-Domain used in this lab:
+* Active Directory Domain Services (AD DS)
+* DNS resolution for domain-joined clients
+* Domain user and group management
+* Centralized authentication and policy control
 
-```text
-mydfir.local
-```
+### 4.2 Windows 10 Victim (Endpoint)
 
-The server is responsible for:
+The Windows 10 machine is joined to the Active Directory domain and serves as the monitored endpoint:
 
-* Active Directory Domain Services
-* DNS resolution for domain clients
-* Domain user management
-* Group management
-* Authentication events
+* **Sysmon** installed to capture detailed endpoint telemetry (`Microsoft-Windows-Sysmon/Operational`)
+* **Splunk Universal Forwarder** installed and configured to forward logs to `192.168.140.140:9997`
+* **Atomic Red Team** (`Invoke-AtomicTest`) installed in `C:\AtomicRedTeam\` for controlled adversary emulation (e.g., `T1082` System Information Discovery)
 
-Example Active Directory structure:
+> [!IMPORTANT]
+> **Service Account Permission:** The **SplunkForwarder** Windows service on the Windows 10 endpoint must run under the **Local System** account. If it runs as a standard or low-privilege domain user, it will lack permissions to read the `Microsoft-Windows-Sysmon/Operational` event channel, and Sysmon logs will not appear in Splunk.
 
-```text
-Domain: mydfir.local
-Group: IT
-User: khanh canh
-```
+### 4.3 Splunk Enterprise Server
 
-The purpose of creating users and groups is to simulate a realistic enterprise environment where authentication, remote access, and lateral movement traces can be observed from logs.
+The Ubuntu Server runs **Splunk Enterprise**, listening on TCP port `9997` (configured under *Settings → Forwarding and receiving → Configure receiving*).
 
-### 4.2 Windows 10 Victim
-
-The Windows 10 machine is joined to the Active Directory domain.
-
-This machine is used as the monitored endpoint. It has:
-
-* Sysmon installed
-* Splunk Universal Forwarder installed
-* DNS configured to point to the Domain Controller
-* Remote access enabled for controlled lab testing
-* Logs forwarded to the Splunk Server
-
-The Windows 10 victim sends Windows Event Logs and Sysmon logs to the Splunk Server.
-
-### 4.3 Ubuntu Splunk Server
-
-The Ubuntu Server is used as the Splunk Server.
-
-Splunk receives logs from the Windows 10 victim through the Splunk Universal Forwarder.
-
-The main index used in this lab is:
+The dedicated index used in this lab is:
 
 ```text
-victim
+windows_victim
 ```
 
-Important note:
+> [!NOTE]
+> Make sure the `windows_victim` index exists on the Splunk Enterprise Server (*Settings → Indexes → New Index*) before forwarding data. Otherwise, incoming events will be dropped or will not appear when searching `index=windows_victim`.
 
-The index configured inside `inputs.conf` must exist on the Splunk Server. If the index name is wrong or does not exist, Splunk may receive the data incorrectly or the logs may not appear when searching the expected index.
+Verify active forwarding from the Windows 10 endpoint:
 
-Example Splunk search:
-
-```spl
-index=victim
+```powershell
+& "C:\Program Files\SplunkUniversalForwarder\bin\splunk.exe" list forward-server
 ```
 
-### 4.4 Kali Linux Attacker
+Expected output:
 
-Kali Linux is used only inside the isolated lab network for controlled security testing.
-
-The purpose of this machine is to generate test activity so that logs can be collected and investigated in Splunk.
-
-Example activities that can be studied defensively:
-
-* Authentication failures
-* Successful logons
-* Remote access activity
-* Suspicious parent-child process relationships
-* Sysmon process creation events
-* Network connection events
-* Lateral movement traces in a controlled lab
-
-This project does not target any real system. All testing is performed only inside the isolated lab environment.
+```text
+Active forwards:
+        192.168.140.140:9997
+Configured but inactive forwards:
+        None
+```
 
 ## 5. Splunk Universal Forwarder Configuration
 
-The Splunk Universal Forwarder is installed on the Windows 10 victim.
-
-Recommended path for local configuration:
+Configuration file location on the Windows 10 endpoint:
 
 ```text
 C:\Program Files\SplunkUniversalForwarder\etc\system\local\inputs.conf
 ```
 
-Important:
+> [!NOTE]
+> Always place custom configurations in the `local` folder rather than editing files in `default`.
 
-Do not edit files inside the `default` folder unless required for testing. In Splunk, the recommended practice is to place custom configuration inside the `local` folder.
+To keep log ingestion focused and avoid noise from general Windows logs during Sysmon hunting, only `Microsoft-Windows-Sysmon/Operational` is enabled while `Security`, `System`, and `Application` are disabled:
 
-The `inputs.conf` file is used to define what logs should be collected and which index they should be sent to.
+```ini
+# Splunk Universal Forwarder inputs.conf
+# Location on Windows victim:
+# C:\Program Files\SplunkUniversalForwarder\etc\system\local\inputs.conf
 
-Example monitored logs:
+[WinEventLog://Security]
+disabled = 1
+index = windows_victim
+renderXml = true
 
-* Windows Security logs
-* Windows System logs
-* Windows Application logs
-* Sysmon Operational logs
+[WinEventLog://System]
+disabled = 1
+index = windows_victim
+renderXml = true
 
-## 6. Sysmon
+[WinEventLog://Application]
+disabled = 1
+index = windows_victim
+renderXml = true
 
-Sysmon is used to collect detailed endpoint telemetry.
-
-Sysmon helps capture events such as:
-
-| Sysmon Event ID | Description                     |
-| --------------: | ------------------------------- |
-|               1 | Process Creation                |
-|               3 | Network Connection              |
-|               7 | Image Loaded                    |
-|               8 | CreateRemoteThread              |
-|              10 | Process Access                  |
-|              11 | File Create                     |
-|              12 | Registry Object Created/Deleted |
-|              13 | Registry Value Set              |
-|              22 | DNS Query                       |
-
-These events are useful for detection engineering and threat hunting.
-
-## 7. Example Hunting Searches
-
-Search all endpoint logs:
-
-```spl
-index=victim
+[WinEventLog://Microsoft-Windows-Sysmon/Operational]
+disabled = 0
+index = windows_victim
+renderXml = true
 ```
 
-Search Sysmon logs:
+After updating `inputs.conf`, restart the Universal Forwarder service so the changes take effect:
 
-```spl
-index=victim source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+```powershell
+Restart-Service SplunkForwarder
 ```
 
-Search process creation events:
+## 6. Sysmon Telemetry
 
-```spl
-index=victim EventCode=1
+Sysmon provides high-fidelity endpoint visibility for threat hunting and detection engineering:
+
+| Sysmon Event ID | Description |
+| ---: | :--- |
+| `1` | Process Creation |
+| `3` | Network Connection |
+| `7` | Image Loaded |
+| `8` | CreateRemoteThread |
+| `10` | Process Access |
+| `11` | File Create |
+| `12` | Registry Object Created/Deleted |
+| `13` | Registry Value Set |
+| `22` | DNS Query |
+
+## 7. Attack Simulation & Hunting Searches
+
+### Running an Atomic Red Team Test (Reconnaissance — `T1082`)
+
+On the Windows 10 endpoint:
+
+```powershell
+Import-Module "C:\AtomicRedTeam\invoke-atomicredteam\Invoke-AtomicRedTeam.psd1"
+Invoke-AtomicTest T1082 -ShowDetailsBrief
+Invoke-AtomicTest T1082
 ```
 
-Search failed logon events:
+### Example Splunk Hunting Queries
+
+Search all forwarded endpoint logs:
 
 ```spl
-index=victim EventCode=4625
+index=windows_victim
 ```
 
-Search successful logon events:
+Search Sysmon Operational logs:
 
 ```spl
-index=victim EventCode=4624
+index=windows_victim source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+```
+
+Format XML Sysmon Process Creation (`EventCode=1`) events into a readable table:
+
+```spl
+index=windows_victim EventCode=1
+| xmlkv
+| table _time, host, User, Image, CommandLine, ParentImage
+```
+
+Hunt for reconnaissance commands (e.g., `T1082` System Information Discovery):
+
+```spl
+index=windows_victim EventCode=1
+| xmlkv
+| search Image="*systeminfo.exe" OR Image="*hostname.exe" OR Image="*whoami.exe" OR CommandLine="*ver*"
+| table _time, host, User, Image, CommandLine, ParentImage
 ```
 
 Search suspicious PowerShell activity:
 
 ```spl
-index=victim powershell OR PowerShell OR pwsh
+index=windows_victim (powershell OR PowerShell OR pwsh)
+| xmlkv
+| table _time, host, User, Image, CommandLine, ParentImage
 ```
 
-Search Sysmon network connections:
+Search Sysmon network connections (`EventCode=3`):
 
 ```spl
-index=victim EventCode=3
+index=windows_victim EventCode=3
+| xmlkv
+| table _time, host, Image, SourceIp, SourcePort, DestinationIp, DestinationPort
 ```
 
-## 8. Lab Goal
+## 8. Lab Goals
 
-The goal of this lab is to understand how endpoint logs are generated, forwarded, stored, and analyzed.
+The goal of this lab is to understand how endpoint telemetry is generated, forwarded, indexed, and analyzed in a SOC workflow:
 
-This lab helps me practice:
+* Active Directory administration & domain-joined endpoint management
+* Sysmon deployment and event log collection
+* Splunk Universal Forwarder setup (`inputs.conf`, receiving port `9997`, Local System service permissions)
+* Splunk index management (`windows_victim`) and XML log parsing (`xmlkv`, `table`)
+* Controlled adversary simulation using Atomic Red Team (`T1082`)
+* Detection engineering and log-based threat hunting
 
-* Active Directory administration basics
-* Windows event logging
-* Sysmon configuration
-* Splunk Universal Forwarder setup
-* Splunk index and search usage
-* Detection logic
-* SOC investigation mindset
-* Basic attack simulation in an isolated environment
-* Log-based threat hunting
+## 9. Important Notes
 
-## 9. Screenshots
+* This lab is strictly for educational and defensive security learning in an isolated environment.
+* Do not run attack simulations against systems you do not own or do not have explicit permission to test.
+* Never commit sensitive information such as real passwords, tokens, private keys, or license files to GitHub.
 
-### Splunk Server Network Configuration
+## 10. Author
 
-![image](./docs/image/1.png)
-
-
-### Windows 10 Victim Network Configuration
-
-![image](./docs/image/2.png)
-
-### Active Directory Domain Controller
-
-![image](./docs/image/3.png)
-
-### Splunk Dashboard
-
-![image](./docs/image/4.png)
-
-### Kali Linux Network Configuration
-
-![image](./docs/image/5.png)
-
-## 10. Important Notes
-
-This lab is for educational and defensive security learning only.
-
-Do not use the techniques, tools, or ideas from this lab against systems that you do not own or do not have permission to test.
-
-Sensitive information such as real passwords, tokens, private keys, license files, and personal data should not be uploaded to GitHub.
-
-## 11. Future Improvements
-
-Planned improvements:
-
-* Add more Splunk detection searches
-* Add dashboard screenshots
-* Add Windows Event ID explanation
-* Add Sysmon Event ID explanation
-* Add brute-force detection notes
-* Add lateral movement detection notes
-* Add alerting examples
-* Add Sigma rule mapping
-* Add MITRE ATT&CK mapping
-
-## 12. Author
-
-Created by: `Hoang Gia Khanh`
-
-Purpose: Personal cybersecurity lab, SOC learning, Active Directory monitoring, Splunk and Sysmon practice.
+* **Created by:** `Hoang Gia Khanh`
+* **Purpose:** Personal cybersecurity lab, SOC learning, Active Directory monitoring, Splunk Enterprise, Universal Forwarder, and Sysmon practice.
